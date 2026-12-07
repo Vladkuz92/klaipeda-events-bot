@@ -252,8 +252,9 @@ def src_kulturosuostas(today):
             continue
         try:
             if "T" in sd:
-                dt = datetime.fromisoformat(sd).astimezone(TZ)
-                day, tm = dt.date(), dt.strftime("%H:%M")
+                # Сайт пишет местное время, но с неверным часовым поясом —
+                # поэтому берём время «как написано», без пересчёта поясов.
+                day, tm = date.fromisoformat(sd[:10]), sd[11:16]
             else:
                 day, tm = date.fromisoformat(sd[:10]), ""
         except ValueError:
@@ -488,50 +489,170 @@ def merge(events):
     return result
 
 
+# ================================================================ уточнение времени
+def enrich_times(events, target):
+    """У klaipedosrajonas.lt время есть только на странице события — заходим на страницы завтрашних."""
+    for e in events:
+        if e.day != target or e.time or "klaipedosrajonas.lt/renginys/" not in e.url:
+            continue
+        try:
+            h = get(e.url).text
+        except Exception:  # noqa: BLE001
+            continue
+        body = h[h.find("<main"):] if "<main" in h else h
+        body = clean(re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", body, flags=re.S))
+        m = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", body)
+        if m:
+            e.time = f"{int(m.group(1)):02d}:{m.group(2)}"
+        print(f"   [время] {e.title[:50]} -> {e.time or 'не найдено'}")
+
+
+# ================================================================ перевод (Gemini)
+LANG = "українською"
+
+
+def gemini_models(key):
+    r = requests.get("https://generativelanguage.googleapis.com/v1beta/models",
+                     params={"key": key, "pageSize": 200}, timeout=30)
+    r.raise_for_status()
+    names = [m["name"] for m in r.json().get("models", [])
+             if "generateContent" in m.get("supportedGenerationMethods", [])
+             and "flash" in m["name"] and "lite" not in m["name"]
+             and not re.search(r"image|tts|audio|live|exp|thinking", m["name"])]
+
+    def ver(n):
+        v = re.search(r"gemini-(\d+(?:\.\d+)?)", n)
+        return float(v.group(1)) if v else 0
+
+    return sorted(names, key=lambda n: (-ver(n), "preview" in n))
+
+
+def translate(titles):
+    """Перевести список названий. Возвращает {оригинал: перевод}. При ошибке — пустой словарь."""
+    key = os.environ.get("GEMINI_API_KEY")
+    titles = list(dict.fromkeys(t for t in titles if t))
+    if not key or not titles:
+        print("Перевод: пропущен (нет ключа GEMINI_API_KEY или нечего переводить)")
+        return {}
+    items = {str(i): t for i, t in enumerate(titles)}
+    prompt = (
+        f"Переклади назви подій (афіша міста Клайпеда, Литва) з литовської {LANG} мовою.\n"
+        "Правила:\n"
+        "- перекладай точно і зрозуміло, нічого не вигадуй і не додавай;\n"
+        "- імена людей, назви гуртів і команд — українською транслітерацією або як є, якщо це бренд латиницею;\n"
+        "- назви творів у лапках перекладай і бери в «»;\n"
+        "- скорочення (N 16, LNDM тощо) залишай як є; англійські назви можна залишити;\n"
+        "- поверни ТІЛЬКИ JSON-об'єкт {\"номер\": \"переклад\"} для кожного номера.\n\n"
+        + json.dumps(items, ensure_ascii=False))
+    try:
+        models = gemini_models(key)
+    except Exception as ex:  # noqa: BLE001
+        print("Перевод: не удалось получить список моделей:", ex)
+        return {}
+    print("Перевод: модели по порядку:", models[:4])
+    deadline = time.time() + 300
+    for attempt in range(6):
+        for model in models[:3]:
+            if time.time() > deadline:
+                break
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/{model}:generateContent",
+                    params={"key": key}, timeout=120,
+                    json={"contents": [{"parts": [{"text": prompt}]}],
+                          "generationConfig": {"temperature": 0.2,
+                                               "responseMimeType": "application/json"}})
+                if r.status_code in (404,):
+                    continue
+                if r.status_code in (429, 500, 503):
+                    print(f"   {model}: {r.status_code}, пробую дальше")
+                    continue
+                r.raise_for_status()
+                text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                data = json.loads(text)
+                out = {items[k]: str(v).strip() for k, v in data.items() if k in items and v}
+                print(f"Перевод: готово ({model}), переведено {len(out)} из {len(items)}")
+                return out
+            except Exception as ex:  # noqa: BLE001
+                print(f"   {model}: ошибка {str(ex)[:150]}")
+        time.sleep(30)
+    print("Перевод: Gemini не ответил — сводка уйдёт на литовском")
+    return {}
+
+
 # ================================================================ сводка
-WD = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
-MON_RU = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
-          "сентября", "октября", "ноября", "декабря"]
+WD = ["понеділок", "вівторок", "середа", "четвер", "пʼятниця", "субота", "неділя"]
+WD_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
+MON = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня",
+       "вересня", "жовтня", "листопада", "грудня"]
+TOWN_UA = {"Klaipėda": "Клайпеда", "Klaipėdos r.": "Клайпедський район", "Gargždai": "Гаргждай",
+           "Palanga": "Паланга", "Kretinga": "Кретинга", "Neringa": "Неринга (Ніда, Юодкранте)",
+           "Šilutė": "Шилуте", "Plungė": "Плунге"}
+EXHIB_RE = re.compile(r"\bparod|ekspozicij|instaliacij|exhibition|galerija kviečia", re.IGNORECASE)
 
 
-def line(e, with_date=False):
-    parts = []
+def is_long(e):
+    return bool(EXHIB_RE.search(e.title)) or bool(e.end_day and (e.end_day - e.day).days >= 3)
+
+
+def name(e, tr):
+    t = tr.get(e.title, "")
+    if t and t.lower() != e.title.lower():
+        return f"{t} ({e.title})"
+    return e.title
+
+
+def line(e, tr, with_date=False, with_time=True, prefix=""):
+    parts = [prefix] if prefix else []
     if with_date:
-        parts.append(f"{e.day.strftime('%d.%m')} ({WD[e.day.weekday()][:2]})")
-    parts.append(e.time or "весь день")
-    parts.append(e.title)
+        parts.append(f"{e.day.strftime('%d.%m')} ({WD_SHORT[e.day.weekday()]})")
+    if with_time:
+        parts.append(e.time or "увесь день")
+    parts.append(name(e, tr))
     if e.venue:
         parts.append(e.venue)
     return "• " + " — ".join(parts) + (f"\n  {e.url}" if e.url else "")
 
 
-def build_digest(events, target):
-    regional = [e for e in events if e.town and e.day == target]
+def pick(events, target):
+    regional = [e for e in events if e.town and not e.race]
+    today_ev = [e for e in regional if e.day == target and not is_long(e)]
+    long_ev = [e for e in regional if is_long(e) and
+               (e.day == target or (e.end_day and e.day <= target <= e.end_day))]
     races = [e for e in events if e.race and e.day == target]
-    lines = [f"📅 Завтра, {WD[target.weekday()]} {target.day} {MON_RU[target.month - 1]}", ""]
-    if not regional:
-        lines.append("Событий в районе не найдено.")
-    for town in TOWN_ORDER + sorted({e.town for e in regional} - set(TOWN_ORDER)):
-        evs = sorted([e for e in regional if e.town == town and not e.race],
-                     key=lambda e: (e.time or "99"))
+    return today_ev, long_ev, races
+
+
+def build_digest(events, target, tr):
+    today_ev, long_ev, races = pick(events, target)
+    lines = [f"📅 Завтра, {WD[target.weekday()]} {target.day} {MON[target.month - 1]}", ""]
+    if not today_ev:
+        lines += ["Подій у районі не знайдено.", ""]
+    for town in TOWN_ORDER + sorted({e.town for e in today_ev} - set(TOWN_ORDER)):
+        evs = sorted([e for e in today_ev if e.town == town], key=lambda e: (e.time or "99"))
         if evs:
-            lines.append(f"📍 {town} ({len(evs)})")
-            lines += [line(e) for e in evs]
+            lines.append(f"📍 {TOWN_UA.get(town, town)} ({len(evs)})")
+            lines += [line(e, tr) for e in evs]
             lines.append("")
-    lines.append("🏁 Автогонки (вся Литва)")
-    lines += [line(e) for e in races] or ["Завтра гонок нет."]
+    lines.append("🏁 Автоперегони (вся Литва)")
+    lines += [line(e, tr) for e in races] or ["Завтра перегонів немає."]
+    if long_ev:
+        lines += ["", f"🖼 Виставки та довгі події (тривають зараз, {len(long_ev)})"]
+        lines += [line(e, tr, with_time=False,
+                       prefix="" if e.town == "Klaipėda" else TOWN_UA.get(e.town, e.town))
+                  for e in sorted(long_ev, key=lambda e: TOWN_ORDER.index(e.town) if e.town in TOWN_ORDER else 99)]
     return "\n".join(lines)
 
 
-def build_races_month(events, today):
+def build_races_month(events, today, tr):
     until = today + timedelta(days=31)
     races = sorted([e for e in events if e.race and today < e.day <= until], key=lambda e: e.day)
-    lines = [f"🏁 Автогонки на месяц вперёд (до {until.strftime('%d.%m')})", ""]
-    lines += [line(e, with_date=True) for e in races] or ["Гонок не найдено."]
+    lines = [f"🏁 Автоперегони на місяць уперед (до {until.strftime('%d.%m')})", ""]
+    lines += [line(e, tr, with_date=True) for e in races] or ["Перегонів не знайдено."]
     future = sorted([e for e in events if e.race and e.day > until], key=lambda e: e.day)
     if future:
-        lines += ["", f"Дальше в календаре: {len(future)} гонок, ближайшая "
-                      f"{future[0].day.strftime('%d.%m.%Y')} — {future[0].title}"]
+        lines += ["", f"Далі в календарі: {len(future)} перегонів, найближчі "
+                      f"{future[0].day.strftime('%d.%m.%Y')} — {name(future[0], tr)}"]
     return "\n".join(lines)
 
 
@@ -546,24 +667,31 @@ def main():
     print(f"Режим: {mode}. Сейчас в Вильнюсе: {now:%Y-%m-%d %H:%M}. Сводка на: {target}")
 
     all_events = []
-    for name, fn in SOURCES:
+    for src_name, fn in SOURCES:
         t0 = time.time()
         try:
             evs = fn(today)
             all_events += evs
             near = sum(1 for e in evs if e.town)
-            stats[name] = (len(evs), near, sum(1 for e in evs if e.town and e.day == target),
-                           sum(1 for e in evs if e.race), "")
-            print(f"✅ {name}: {len(evs)} событий (в районе {near}) за {time.time() - t0:.0f} с")
+            stats[src_name] = (len(evs), near, sum(1 for e in evs if e.town and e.day == target),
+                               sum(1 for e in evs if e.race), "")
+            print(f"✅ {src_name}: {len(evs)} событий (в районе {near}) за {time.time() - t0:.0f} с")
         except Exception as ex:  # noqa: BLE001
-            stats[name] = (0, 0, 0, 0, str(ex)[:120])
-            print(f"🔴 {name}: ошибка {ex}")
+            stats[src_name] = (0, 0, 0, 0, str(ex)[:120])
+            print(f"🔴 {src_name}: ошибка {ex}")
 
     events = merge([e for e in all_events if e.town or e.race])
-    digest = build_digest(events, target)
-    races = build_races_month(events, today)
+    enrich_times(events, target)
 
-    print("\n" + "=" * 60 + "\n" + digest + "\n" + "=" * 60 + "\n" + races)
+    today_ev, long_ev, races = pick(events, target)
+    until = today + timedelta(days=31)
+    month_races = [e for e in events if e.race and today < e.day <= until]
+    future = sorted([e for e in events if e.race and e.day > until], key=lambda e: e.day)[:1]
+    tr = translate([e.title for e in today_ev + long_ev + races + month_races + future])
+
+    digest = build_digest(events, target, tr)
+    races_txt = build_races_month(events, today, tr)
+    print("\n" + "=" * 60 + "\n" + digest + "\n" + "=" * 60 + "\n" + races_txt)
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -573,7 +701,8 @@ def main():
         dup = sum(len(e.sources) - 1 for e in events)
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write(f"# Пробная сводка на {target}\n\n" + "\n".join(rows) +
-                     f"\n\nСклеено дублей: {dup}\n\n```\n{digest}\n```\n\n```\n{races}\n```\n")
+                     f"\n\nСклеено дублей: {dup}. Переведено названий: {len(tr)}\n\n"
+                     f"```\n{digest}\n```\n\n```\n{races_txt}\n```\n")
 
 
 if __name__ == "__main__":
