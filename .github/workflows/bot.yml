@@ -1,0 +1,54 @@
+name: Афиша Клайпеды
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Что сделать"
+        type: choice
+        options: [daily, weekly, dry-run]
+        default: daily
+      target_date:
+        description: "Дата сводки ГГГГ-ММ-ДД (пусто = завтра)"
+        required: false
+        default: ""
+      force:
+        description: "Отправить, даже если сводка на эту дату уже была"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: klaipeda-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUNBUFFERED: "1"
+      MODE: ${{ github.event.inputs.mode || 'daily' }}
+      TARGET_DATE: ${{ github.event.inputs.target_date }}
+      FORCE: ${{ github.event.inputs.force }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Собрать события и отправить
+        run: python bot.py
+      - name: Сохранить память бота
+        run: |
+          if [ -f state.json ] && [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "klaipeda-bot"
+            git config user.email "klaipeda-bot@users.noreply.github.com"
+            git add state.json
+            git commit -m "Память бота: $(date -u +%F)"
+            git pull --rebase && git push
+          fi

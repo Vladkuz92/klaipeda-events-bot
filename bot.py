@@ -598,23 +598,37 @@ def is_long(e):
     return bool(EXHIB_RE.search(e.title)) or bool(e.end_day and (e.end_day - e.day).days >= 3)
 
 
-def name(e, tr):
+def esc(s):
+    return html.escape(s or "", quote=False)
+
+
+def line(e, tr, H, with_date=False, with_time=True, prefix=""):
+    """Одна строка события. H=True — оформление для Telegram (HTML), иначе обычный текст."""
     t = tr.get(e.title, "")
-    if t and t.lower() != e.title.lower():
-        return f"{t} ({e.title})"
-    return e.title
-
-
-def line(e, tr, with_date=False, with_time=True, prefix=""):
-    parts = [prefix] if prefix else []
+    translated = t and t.lower() != e.title.lower()
+    main_name = t if translated else e.title
+    parts = []
+    if prefix:
+        parts.append(esc(prefix) if H else prefix)
     if with_date:
-        parts.append(f"{e.day.strftime('%d.%m')} ({WD_SHORT[e.day.weekday()]})")
+        d = f"{e.day.strftime('%d.%m')} ({WD_SHORT[e.day.weekday()]})"
+        parts.append(f"<b>{d}</b>" if H else d)
     if with_time:
-        parts.append(e.time or "увесь день")
-    parts.append(name(e, tr))
+        tm = e.time or "увесь день"
+        parts.append(f"<b>{tm}</b>" if H else tm)
+    if H:
+        nm = f'<a href="{html.escape(e.url)}">{esc(main_name)}</a>' if e.url else esc(main_name)
+        if translated:
+            nm += f" <i>({esc(e.title)})</i>"
+    else:
+        nm = main_name + (f" ({e.title})" if translated else "")
+    parts.append(nm)
     if e.venue:
-        parts.append(e.venue)
-    return "• " + " — ".join(parts) + (f"\n  {e.url}" if e.url else "")
+        parts.append(esc(e.venue) if H else e.venue)
+    out = "• " + " — ".join(parts)
+    if not H and e.url:
+        out += f"\n  {e.url}"
+    return out
 
 
 def pick(events, target):
@@ -631,48 +645,118 @@ def pick(events, target):
     return today_ev, long_ev, races
 
 
-def build_digest(events, target, tr):
+def hdr(text, H):
+    return f"<b>{esc(text)}</b>" if H else text
+
+
+def build_digest(events, target, tr, H=False, new_races=()):
     today_ev, long_ev, races = pick(events, target)
-    lines = [f"📅 Завтра, {WD[target.weekday()]} {target.day} {MON[target.month - 1]}", ""]
+    lines = [hdr(f"📅 Завтра, {WD[target.weekday()]} {target.day} {MON[target.month - 1]}", H), ""]
     if not today_ev:
         lines += ["Подій у районі не знайдено.", ""]
     for town in TOWN_ORDER + sorted({e.town for e in today_ev} - set(TOWN_ORDER)):
         evs = sorted([e for e in today_ev if e.town == town], key=lambda e: (e.time or "99"))
         if evs:
-            lines.append(f"📍 {TOWN_UA.get(town, town)} ({len(evs)})")
-            lines += [line(e, tr) for e in evs]
+            lines.append(hdr(f"📍 {TOWN_UA.get(town, town)} ({len(evs)})", H))
+            lines += [line(e, tr, H) for e in evs]
             lines.append("")
-    lines.append("🏁 Автоперегони (вся Литва)")
-    lines += [line(e, tr) for e in races] or ["Завтра перегонів немає."]
+    lines.append(hdr("🏁 Автоперегони (вся Литва)", H))
+    lines += [line(e, tr, H) for e in races] or ["Завтра перегонів немає."]
+    fresh = [e for e in new_races if e not in races]
+    if fresh:
+        lines += ["", hdr("🆕 Нові перегони в календарі", H)]
+        lines += [line(e, tr, H, with_date=True, with_time=bool(e.time)) for e in fresh]
     if long_ev:
-        lines += ["", f"🖼 Виставки та довгі події (тривають зараз, {len(long_ev)})"]
-        lines += [line(e, tr, with_time=False,
+        lines += ["", hdr(f"🖼 Виставки та довгі події (тривають зараз, {len(long_ev)})", H)]
+        lines += [line(e, tr, H, with_time=False,
                        prefix="" if e.town == "Klaipėda" else TOWN_UA.get(e.town, e.town))
                   for e in sorted(long_ev, key=lambda e: TOWN_ORDER.index(e.town) if e.town in TOWN_ORDER else 99)]
-    return "\n".join(lines)
+    return lines
 
 
-def build_races_month(events, today, tr):
+def build_races_month(events, today, tr, H=False):
     until = today + timedelta(days=31)
     races = sorted([e for e in events if e.race and today < e.day <= until], key=lambda e: e.day)
-    lines = [f"🏁 Автоперегони на місяць уперед (до {until.strftime('%d.%m')})", ""]
-    lines += [line(e, tr, with_date=True) for e in races] or ["Перегонів не знайдено."]
+    lines = [hdr(f"🏁 Автоперегони на місяць уперед (до {until.strftime('%d.%m')})", H), ""]
+    lines += [line(e, tr, H, with_date=True, with_time=bool(e.time)) for e in races] or ["Перегонів не знайдено."]
     future = sorted([e for e in events if e.race and e.day > until], key=lambda e: e.day)
     if future:
-        lines += ["", f"Далі в календарі: {len(future)} перегонів, найближчі "
-                      f"{future[0].day.strftime('%d.%m.%Y')} — {name(future[0], tr)}"]
-    return "\n".join(lines)
+        lines += ["", f"Далі в календарі ще {len(future)} перегонів, найближчі:"]
+        lines += [line(e, tr, H, with_date=True, with_time=bool(e.time)) for e in future[:3]]
+    return lines
+
+
+# ================================================================ Telegram
+def split_messages(lines, limit=3900):
+    msgs, cur = [], ""
+    for ln in lines:
+        add = ln + "\n"
+        if len(cur) + len(add) > limit and cur.strip():
+            msgs.append(cur.rstrip())
+            cur = ""
+        cur += add
+    if cur.strip():
+        msgs.append(cur.rstrip())
+    return msgs
+
+
+def tg_send(text_html, text_plain):
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    chat = os.environ["TELEGRAM_CHANNEL"]
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    base = {"chat_id": chat, "link_preview_options": {"is_disabled": True}}
+    r = requests.post(url, json={**base, "text": text_html, "parse_mode": "HTML"}, timeout=30)
+    if r.status_code != 200:
+        print("   Telegram отказал в HTML:", r.text[:200], "— отправляю простым текстом")
+        r = requests.post(url, json={**base, "text": text_plain[:4096]}, timeout=30)
+    r.raise_for_status()
+
+
+def send_lines(lines_html, lines_plain):
+    msgs_h = split_messages(lines_html)
+    msgs_p = split_messages(lines_plain)
+    for i, m in enumerate(msgs_h):
+        tg_send(m, msgs_p[i] if i < len(msgs_p) else re.sub(r"<[^>]+>", "", m))
+        time.sleep(1.5)
+    print(f"Отправлено сообщений: {len(msgs_h)}")
+
+
+# ================================================================ память
+STATE_FILE = "state.json"
+
+
+def load_state():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(st):
+    with open(STATE_FILE, "w", encoding="utf-8") as fh:
+        json.dump(st, fh, ensure_ascii=False, indent=1)
+
+
+def race_key(e):
+    return f"{e.day.isoformat()}|{' '.join(sorted(tokens(e.title)))[:80]}"
 
 
 # ================================================================ main
 def main():
-    mode = os.environ.get("MODE", "dry-run")
+    mode = os.environ.get("MODE", "dry-run")      # dry-run | daily | weekly
+    force = os.environ.get("FORCE", "") == "true"
     now = datetime.now(TZ)
     today = now.date()
     target = today + timedelta(days=1)
     if os.environ.get("TARGET_DATE"):
         target = date.fromisoformat(os.environ["TARGET_DATE"])
     print(f"Режим: {mode}. Сейчас в Вильнюсе: {now:%Y-%m-%d %H:%M}. Сводка на: {target}")
+
+    st = load_state()
+    if mode == "daily" and not force and st.get("last_daily") == target.isoformat():
+        print("Сводка на эту дату уже отправлена — выхожу (защита от двойной отправки).")
+        return
 
     all_events = []
     for src_name, fn in SOURCES:
@@ -689,17 +773,38 @@ def main():
             print(f"🔴 {src_name}: ошибка {ex}")
 
     events = merge([e for e in all_events if e.town or e.race])
-    enrich_times(events, target)
 
+    # Новые гонки: сравниваем с памятью (при самом первом запуске просто запоминаем всё)
+    upcoming_races = [e for e in events if e.race and e.day > today]
+    seen = set(st.get("seen_races", []))
+    first_time = "seen_races" not in st
+    new_races = [] if first_time else [e for e in upcoming_races if race_key(e) not in seen]
+    print(f"Гонок впереди: {len(upcoming_races)}, новых: {len(new_races)}"
+          + (" (первый запуск — просто запоминаю)" if first_time else ""))
+
+    weekly = mode == "weekly" or (mode == "daily" and today.weekday() == 6)
+    tr = {}
+    if mode in ("daily", "dry-run"):
+        enrich_times(events, target)
     today_ev, long_ev, races = pick(events, target)
     until = today + timedelta(days=31)
     month_races = [e for e in events if e.race and today < e.day <= until]
-    future = sorted([e for e in events if e.race and e.day > until], key=lambda e: e.day)[:1]
-    tr = translate([e.title for e in today_ev + long_ev + races + month_races + future])
+    future = sorted([e for e in events if e.race and e.day > until], key=lambda e: e.day)[:3]
+    tr = translate([e.title for e in today_ev + long_ev + races + new_races + month_races + future])
 
-    digest = build_digest(events, target, tr)
-    races_txt = build_races_month(events, today, tr)
-    print("\n" + "=" * 60 + "\n" + digest + "\n" + "=" * 60 + "\n" + races_txt)
+    digest_p = build_digest(events, target, tr, False, new_races)
+    races_p = build_races_month(events, today, tr, False)
+    print("\n" + "=" * 60 + "\n" + "\n".join(digest_p) + "\n" + "=" * 60 + "\n" + "\n".join(races_p))
+
+    if mode == "daily":
+        send_lines(build_digest(events, target, tr, True, new_races), digest_p)
+        st["last_daily"] = target.isoformat()
+    if weekly and mode != "dry-run":
+        send_lines(build_races_month(events, today, tr, True), races_p)
+    if mode in ("daily", "weekly"):
+        keep = {race_key(e) for e in upcoming_races} | {k for k in seen if k[:10] >= today.isoformat()}
+        st["seen_races"] = sorted(keep)
+        save_state(st)
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -708,9 +813,10 @@ def main():
             rows.append(f"| {n} | {a} | {b} | {c} | {d} | {err} |")
         dup = sum(len(e.sources) - 1 for e in events)
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(f"# Пробная сводка на {target}\n\n" + "\n".join(rows) +
-                     f"\n\nСклеено дублей: {dup}. Переведено названий: {len(tr)}\n\n"
-                     f"```\n{digest}\n```\n\n```\n{races_txt}\n```\n")
+            fh.write(f"# Режим {mode}, сводка на {target}\n\n" + "\n".join(rows) +
+                     f"\n\nСклеено дублей: {dup}. Переведено названий: {len(tr)}. "
+                     f"Новых гонок: {len(new_races)}\n\n```\n" + "\n".join(digest_p) +
+                     "\n```\n\n```\n" + "\n".join(races_p) + "\n```\n")
 
 
 if __name__ == "__main__":
