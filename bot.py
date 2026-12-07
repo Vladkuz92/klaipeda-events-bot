@@ -532,7 +532,7 @@ def gemini_models(key):
 
 def translate(titles):
     """Перевести список названий. Возвращает {оригинал: перевод}. При ошибке — пустой словарь."""
-    key = os.environ.get("GEMINI_API_KEY")
+    key = (os.environ.get("GEMINI_API_KEY") or "").strip()
     titles = list(dict.fromkeys(t for t in titles if t))
     if not key or not titles:
         print("Перевод: пропущен (нет ключа GEMINI_API_KEY или нечего переводить)")
@@ -701,8 +701,8 @@ def split_messages(lines, limit=3900):
 
 
 def tg_send(text_html, text_plain):
-    token = os.environ["TELEGRAM_BOT_TOKEN"]
-    chat = os.environ["TELEGRAM_CHANNEL"]
+    token = os.environ["TELEGRAM_BOT_TOKEN"].strip()   # убираем случайные пробелы/переносы
+    chat = os.environ["TELEGRAM_CHANNEL"].strip()
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     base = {"chat_id": chat, "link_preview_options": {"is_disabled": True}}
     r = requests.post(url, json={**base, "text": text_html, "parse_mode": "HTML"}, timeout=30)
