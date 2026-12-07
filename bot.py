@@ -252,9 +252,12 @@ def src_kulturosuostas(today):
             continue
         try:
             if "T" in sd:
-                # Сайт пишет местное время, но с неверным часовым поясом —
-                # поэтому берём время «как написано», без пересчёта поясов.
-                day, tm = date.fromisoformat(sd[:10]), sd[11:16]
+                # Ошибка сайта: местное время записано как UTC и к нему ещё добавлен пояс
+                # (на странице «18:00», в данных «20:00+02:00»). Настоящее местное время =
+                # время этой записи по UTC.
+                from datetime import timezone
+                dt = datetime.fromisoformat(sd).astimezone(timezone.utc)
+                day, tm = dt.date(), dt.strftime("%H:%M")
             else:
                 day, tm = date.fromisoformat(sd[:10]), ""
         except ValueError:
@@ -617,8 +620,13 @@ def line(e, tr, with_date=False, with_time=True, prefix=""):
 def pick(events, target):
     regional = [e for e in events if e.town and not e.race]
     today_ev = [e for e in regional if e.day == target and not is_long(e)]
-    long_ev = [e for e in regional if is_long(e) and
-               (e.day == target or (e.end_day and e.day <= target <= e.end_day))]
+    long_ev, seen = [], set()
+    for e in regional:
+        if is_long(e) and (e.day == target or (e.end_day and e.day <= target <= e.end_day)):
+            k = e.url or e.title.lower()
+            if k not in seen and e.title.lower() not in seen:
+                seen.update({k, e.title.lower()})
+                long_ev.append(e)
     races = [e for e in events if e.race and e.day == target]
     return today_ev, long_ev, races
 
