@@ -583,6 +583,94 @@ def translate(titles):
     return {}
 
 
+# ================================================================ анонсы (Gemini)
+ANNOUNCE_MIN_DAYS = 3          # анонсируем события не раньше чем за 3 дня
+SKIP_RE = re.compile(r"edukacij|dovanų čekis|abonement|naryst|ekskursij|kino seans|seansai|"
+                     r"kursai|mokym|degustacij|vaikams|užsiėmim|krepšin|eurocup|rungtyn|"
+                     r"teniso|futbol|ledo arena|čiuožykl", re.IGNORECASE)
+
+
+def gemini_json(prompt, what):
+    """Один запрос к Gemini со строгим JSON-ответом. None — если не получилось."""
+    key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not key:
+        print(f"{what}: нет ключа GEMINI_API_KEY")
+        return None
+    try:
+        models = gemini_models(key)
+    except Exception as ex:  # noqa: BLE001
+        print(f"{what}: не удалось получить список моделей:", ex)
+        return None
+    deadline = time.time() + 300
+    for _ in range(6):
+        for model in models[:3]:
+            if time.time() > deadline:
+                break
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/{model}:generateContent",
+                    params={"key": key}, timeout=150,
+                    json={"contents": [{"parts": [{"text": prompt}]}],
+                          "generationConfig": {"temperature": 0.1,
+                                               "responseMimeType": "application/json"}})
+                if r.status_code == 404:
+                    continue
+                if r.status_code in (429, 500, 503):
+                    print(f"   {what} {model}: {r.status_code}, пробую дальше")
+                    continue
+                r.raise_for_status()
+                data = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                print(f"{what}: готово ({model})")
+                return data
+            except Exception as ex:  # noqa: BLE001
+                print(f"   {what} {model}: ошибка {str(ex)[:150]}")
+        time.sleep(30)
+    print(f"{what}: Gemini не ответил")
+    return None
+
+
+def classify_announcements(cands):
+    """Оставить только концерты/стендап/шоу англоязычных и русско-/украиноязычных артистов.
+    Возвращает (подходящие, проверенные). При ошибке Gemini — (None, [])."""
+    if not cands:
+        return [], []
+    if len(cands) > 120:                     # большой список (первый запуск) — частями
+        good, checked, ok = [], [], False
+        for i in range(0, len(cands), 120):
+            g, c = classify_announcements(cands[i:i + 120])
+            if g is not None:
+                ok = True
+                good += g
+                checked += c
+        return (good if ok else None), checked
+    items = {str(i): f"{e.title} | {e.venue}".strip(" |") for i, e in enumerate(cands)}
+    prompt = (
+        "Ти — помічник афіші міста Клайпеда (Литва). Для кожної події визнач:\n"
+        "type: concert (музичний концерт), standup (стендап, гумористи), "
+        "show (вистава, мюзикл, велике шоу), other (усе інше: спорт, виставки, дитячі заняття, "
+        "майстер-класи, ярмарки, кіно, екскурсії, вечірки DJ без зірок тощо);\n"
+        "lang: en — іноземний англомовний артист/колектив або виступ англійською; "
+        "ru_ua — російсько- чи українськомовний артист/театр або виступ російською/українською; "
+        "lt — литовський артист/колектив/театр (навіть якщо назва англійською); "
+        "other — артисти інших країн (польські, латвійські, німецькі тощо) або неможливо визначити.\n"
+        "Класична музика литовських оркестрів — lt. Триб'ют-шоу литовських музикантів — lt.\n"
+        "Відповідай ТІЛЬКИ JSON: {\"номер\": {\"type\": \"...\", \"lang\": \"...\"}}.\n\n"
+        + json.dumps(items, ensure_ascii=False))
+    data = gemini_json(prompt, "Анонсы")
+    if not isinstance(data, dict):
+        return None, []
+    good, checked = [], []
+    for k, e in zip(items, cands):
+        v = data.get(k)
+        if not isinstance(v, dict):
+            continue
+        checked.append(e)
+        if v.get("type") in ("concert", "standup", "show") and v.get("lang") in ("en", "ru_ua"):
+            good.append(e)
+    print(f"Анонсы: проверено {len(checked)} из {len(cands)}, подходят {len(good)}")
+    return good, checked
+
+
 # ================================================================ сводка
 WD = ["понеділок", "вівторок", "середа", "четвер", "пʼятниця", "субота", "неділя"]
 WD_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
@@ -649,7 +737,7 @@ def hdr(text, H):
     return f"<b>{esc(text)}</b>" if H else text
 
 
-def build_digest(events, target, tr, H=False, new_races=()):
+def build_digest(events, target, tr, H=False, new_races=(), announces=()):
     today_ev, long_ev, races = pick(events, target)
     lines = [hdr(f"📅 Завтра, {WD[target.weekday()]} {target.day} {MON[target.month - 1]}", H), ""]
     if not today_ev:
@@ -666,6 +754,14 @@ def build_digest(events, target, tr, H=False, new_races=()):
     if fresh:
         lines += ["", hdr("🆕 Нові перегони в календарі", H)]
         lines += [line(e, tr, H, with_date=True, with_time=bool(e.time)) for e in fresh]
+    if announces:
+        ann = sorted(announces, key=lambda e: (e.day, e.time or "99"))
+        lines += ["", hdr("🎤 Нові анонси: зарубіжні та рос./укр. артисти", H)]
+        lines += [line(e, tr, H, with_date=True, with_time=bool(e.time),
+                       prefix="" if e.town == "Klaipėda" else TOWN_UA.get(e.town, e.town))
+                  for e in ann[:30]]
+        if len(ann) > 30:
+            lines.append(f"…і ще {len(ann) - 30}")
     if long_ev:
         lines += ["", hdr(f"🖼 Виставки та довгі події (тривають зараз, {len(long_ev)})", H)]
         lines += [line(e, tr, H, with_time=False,
@@ -753,6 +849,10 @@ def main():
         target = date.fromisoformat(os.environ["TARGET_DATE"])
     print(f"Режим: {mode}. Сейчас в Вильнюсе: {now:%Y-%m-%d %H:%M}. Сводка на: {target}")
 
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not 18 <= now.hour <= 22:
+        print("Запуск по расписанию вне окна 18:00–22:59 по Литве — выхожу (второй cron для лета/зимы).")
+        return
+
     st = load_state()
     if mode == "daily" and not force and st.get("last_daily") == target.isoformat():
         print("Сводка на эту дату уже отправлена — выхожу (защита от двойной отправки).")
@@ -782,6 +882,16 @@ def main():
     print(f"Гонок впереди: {len(upcoming_races)}, новых: {len(new_races)}"
           + (" (первый запуск — просто запоминаю)" if first_time else ""))
 
+    # Новые анонсы концертов/стендапа/шоу (только англо- и рус./укр.-язычные артисты)
+    seen_ev = set(st.get("seen_events", []))
+    cands = [e for e in events if e.town and not e.race and not is_long(e)
+             and e.day >= today + timedelta(days=ANNOUNCE_MIN_DAYS)
+             and not SKIP_RE.search(e.title) and race_key(e) not in seen_ev]
+    print(f"Кандидатов в анонсы (новых): {len(cands)}")
+    announces, checked = classify_announcements(cands) if mode != "weekly" else ([], [])
+    if announces is None:
+        announces = []
+
     weekly = mode == "weekly" or (mode == "daily" and today.weekday() == 6)
     tr = {}
     if mode in ("daily", "dry-run"):
@@ -790,20 +900,25 @@ def main():
     until = today + timedelta(days=31)
     month_races = [e for e in events if e.race and today < e.day <= until]
     future = sorted([e for e in events if e.race and e.day > until], key=lambda e: e.day)[:3]
-    tr = translate([e.title for e in today_ev + long_ev + races + new_races + month_races + future])
+    tr = translate([e.title for e in today_ev + long_ev + races + new_races + announces + month_races + future])
 
-    digest_p = build_digest(events, target, tr, False, new_races)
+    digest_p = build_digest(events, target, tr, False, new_races, announces)
     races_p = build_races_month(events, today, tr, False)
     print("\n" + "=" * 60 + "\n" + "\n".join(digest_p) + "\n" + "=" * 60 + "\n" + "\n".join(races_p))
 
     if mode == "daily":
-        send_lines(build_digest(events, target, tr, True, new_races), digest_p)
+        send_lines(build_digest(events, target, tr, True, new_races, announces), digest_p)
         st["last_daily"] = target.isoformat()
     if weekly and mode != "dry-run":
         send_lines(build_races_month(events, today, tr, True), races_p)
     if mode in ("daily", "weekly"):
         keep = {race_key(e) for e in upcoming_races} | {k for k in seen if k[:10] >= today.isoformat()}
         st["seen_races"] = sorted(keep)
+    if mode == "daily":
+        # проверенные Gemini события запоминаем (непроверенные попробуем завтра)
+        ev_keep = {k for k in seen_ev if k[:10] >= today.isoformat()} | {race_key(e) for e in checked}
+        st["seen_events"] = sorted(ev_keep)
+    if mode in ("daily", "weekly"):
         save_state(st)
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -815,7 +930,7 @@ def main():
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write(f"# Режим {mode}, сводка на {target}\n\n" + "\n".join(rows) +
                      f"\n\nСклеено дублей: {dup}. Переведено названий: {len(tr)}. "
-                     f"Новых гонок: {len(new_races)}\n\n```\n" + "\n".join(digest_p) +
+                     f"Новых гонок: {len(new_races)}. Новых анонсов: {len(announces)}\n\n```\n" + "\n".join(digest_p) +
                      "\n```\n\n```\n" + "\n".join(races_p) + "\n```\n")
 
 

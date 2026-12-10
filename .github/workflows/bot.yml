@@ -1,6 +1,11 @@
 name: Афиша Клайпеды
 
 on:
+  # Каждый день в 18:50 по Литве: зимой это 16:50 UTC, летом 15:50 UTC.
+  # Бот сам проверяет местное время и шлёт сводку один раз в день.
+  schedule:
+    - cron: "50 15 * * *"
+    - cron: "50 16 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -31,7 +36,7 @@ jobs:
       PYTHONUNBUFFERED: "1"
       MODE: ${{ github.event.inputs.mode || 'daily' }}
       TARGET_DATE: ${{ github.event.inputs.target_date }}
-      FORCE: ${{ github.event.inputs.force }}
+      FORCE: ${{ github.event.inputs.force || 'false' }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL }}
