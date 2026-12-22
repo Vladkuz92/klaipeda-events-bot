@@ -1,5 +1,5 @@
 {
- "last_daily": "2026-12-22",
+ "last_daily": "2026-12-23",
  "seen_races": [
   "2026-12-27|bingo drag house kalėjimas lukiškių malena",
   "2027-01-09|2027 automobilių kalėdinis klubų lietuvos meistrų narių rėmėjų slalomas sporto s",
@@ -45,10 +45,6 @@
   "2027-09-10|2027 etapas lietuvos mini ralio rally sartai čempionato"
  ],
  "seen_events": [
-  "2026-12-21|bareikis girnų jokūbas kabaretas lina rastokaitė tarp",
-  "2026-12-21|bokšte kalėdų klaipėdos pilies rezidencija senelio",
-  "2026-12-21|dekoravimo dirbtuvės meduolių preiloje renginiai šventiniai",
-  "2026-12-21|dirbtuvės dovanų kalėdinių žvaigždė",
   "2026-12-22|bokšte kalėdų klaipėdos pilies rezidencija senelio",
   "2026-12-22|dekoracijų dirbtuvėlės draugiškų gamtai kalėdinių",
   "2026-12-22|dirbtuvės dovanų grafika kalėdinių minkštoji",
@@ -104,6 +100,7 @@
   "2026-12-29|baumila vaidas",
   "2026-12-29|beniušis džuljeta komedija rež romeo taško teatras",
   "2026-12-29|bokšte kalėdų klaipėdos pilies rezidencija senelio",
+  "2026-12-29|diasporos klaipėdos rajono susitikimas",
   "2026-12-29|drąsa mama",
   "2026-12-29|ingos jankauskaitės",
   "2026-12-29|kalėdinis linksmiausias metrai šou",
@@ -340,6 +337,7 @@
   "2027-03-18|anatolijus biezdorienė kaimynai oleinik",
   "2027-03-18|itališka juozas kuraitis programa romantic saksofonas sax",
   "2027-03-18|lėlių visada šalia",
+  "2027-03-19|humoro klubas komedija plius programa pvm",
   "2027-03-19|jankavičius mantas nuoga širdis",
   "2027-03-20|enigma",
   "2027-03-20|interaktyvus jausmai veikia žaidimas",
@@ -382,6 +380,7 @@
   "2027-05-06|akis dar glušajevas gyvenimas jaunimo klaipėdos prieš rež teatras",
   "2027-05-07|ballet flamenco hamlet herrera jesús",
   "2027-05-12|betsson juventus klaipėdos lkl neptūnas utenos",
+  "2027-05-15|butkutė džordana",
   "2027-05-20|choras jos rankose",
   "2027-05-22|esi mano",
   "2027-05-29|kko levickis martynas",
@@ -401,6 +400,7 @@
   "2027-08-15|kino saulė symphony tribute vardu žvaigždė",
   "2027-11-12|jogailaitė kotryna mors nemo nisi",
   "2027-12-04|gregorian",
+  "2027-12-15|ledo melodijos šou",
   "2027-12-19|celebration cortés jackson live michael sergio show tribute"
  ]
 }
