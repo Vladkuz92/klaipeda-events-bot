@@ -549,7 +549,16 @@ def parse_program(h, target, today):
                 text = text[:vm.start()].strip(" ,–—-")
             items.append({"time": f"{int(tm.group(1)):02d}:{tm.group(2)}", "title": text, "venue": venue})
         elif items and len(ln) < 300 and len(items[-1].get("desc", "")) < 1:
-            items[-1]["desc"] = ln                   # короткое описание под строкой мероприятия
+            it = items[-1]
+            if ln[:1].islower() and not it["venue"]:   # название перенесено на новую строку
+                vm = re.search(r"\(([^()]{2,80})\)\s*\.?$", ln)
+                if vm:
+                    it["venue"] = vm.group(1).strip()
+                    ln = ln[:vm.start()].strip(" ,–—-")
+                it["title"] = (it["title"] + " " + ln).strip()
+                it["desc"] = " "
+            else:
+                it["desc"] = ln                       # короткое описание под строкой мероприятия
     return items if found_heads else None
 
 
@@ -574,7 +583,7 @@ def expand_programs(events, target, today):
             continue
         drop.add(url)
         for it in items:
-            title = it["title"] + (f". {it['desc']}" if it.get("desc") and len(it["desc"]) < 160 else "")
+            title = it["title"] + (f". {it['desc']}" if it.get("desc", "").strip() and len(it["desc"]) < 160 else "")
             added.append(Event(title=clean(title), day=target, time=it["time"], venue=it["venue"],
                                town=town_of(it["venue"]) or pe.town or "Klaipėda", url=url,
                                source=pe.source, race=is_race(title)))
