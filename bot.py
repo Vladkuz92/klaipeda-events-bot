@@ -832,6 +832,16 @@ def pick(events, target):
     return today_ev, long_ev, races
 
 
+THEATRE_RE = re.compile(
+    r"teatr|spektakl|opera|operet|balet|miuzikl|mjuzikl|drama\b|dramos|monospektakl|"
+    r"lėlių|komedij|tragedij|musical|theatre|theater", re.IGNORECASE)
+
+
+def is_theatre(e):
+    """Спектакль, опера, балет, мюзикл — по названию и площадке."""
+    return bool(THEATRE_RE.search(f"{e.title} {e.venue}"))
+
+
 def night_key(t):
     """Порядок по времени; ночные 00:00–04:59 — в конце дня (это ночь после праздника)."""
     if not t:
@@ -845,6 +855,7 @@ def hdr(text, H):
 
 def build_digest(events, target, tr, H=False, new_races=(), announces=()):
     today_ev, long_ev, races = pick(events, target)
+    today_ev = [e for e in today_ev if not is_theatre(e)]   # театр — во втором, свёрнутом посте
     lines = [hdr(f"📅 Завтра, {WD[target.weekday()]} {target.day} {MON[target.month - 1]}", H), ""]
     if not today_ev:
         lines += ["Подій у районі не знайдено.", ""]
@@ -868,12 +879,50 @@ def build_digest(events, target, tr, H=False, new_races=(), announces=()):
                   for e in ann[:30]]
         if len(ann) > 30:
             lines.append(f"…і ще {len(ann) - 30}")
-    if long_ev:
-        lines += ["", hdr(f"🖼 Виставки та довгі події (тривають зараз, {len(long_ev)})", H)]
-        lines += [line(e, tr, H, with_time=False,
-                       prefix="" if e.town == "Klaipėda" else TOWN_UA.get(e.town, e.town))
-                  for e in sorted(long_ev, key=lambda e: TOWN_ORDER.index(e.town) if e.town in TOWN_ORDER else 99)]
     return lines
+
+
+def town_prefix(e):
+    return "" if e.town == "Klaipėda" else TOWN_UA.get(e.town, e.town)
+
+
+def build_folded(events, target, tr):
+    """Второй пост: 🎭 Театр и 🖼 Виставки свёрнутыми цитатами (раскрываются нажатием).
+    Возвращает список готовых HTML-сообщений (пустой — если показывать нечего)."""
+    today_ev, long_ev, _ = pick(events, target)
+    theatre = sorted([e for e in today_ev if is_theatre(e)],
+                     key=lambda e: (TOWN_ORDER.index(e.town) if e.town in TOWN_ORDER else 99, night_key(e.time)))
+    exhib = sorted(long_ev, key=lambda e: TOWN_ORDER.index(e.town) if e.town in TOWN_ORDER else 99)
+    blocks = []
+    if theatre:
+        blocks.append((f"🎭 Театр ({len(theatre)})",
+                       [line(e, tr, True, prefix=town_prefix(e)) for e in theatre]))
+    if exhib:
+        blocks.append((f"🖼 Виставки та довгі події ({len(exhib)})",
+                       [line(e, tr, True, with_time=False, prefix=town_prefix(e)) for e in exhib]))
+    if not blocks:
+        return []
+    names = " і ".join(n.split(" (")[0] for n, _ in blocks)
+    head = hdr(f"{names} на {target.day} {MON[target.month - 1]}", True) + "\n<i>Натисніть на блок, щоб розгорнути</i>"
+    quotes = []
+    for name, lines in blocks:          # длинный список режем на несколько свёрнутых цитат
+        part, n = [], 1
+        for ln in lines + [None]:
+            if ln is None or (part and len("\n".join(part + [ln])) > 3300):
+                title = name if n == 1 else f"{name.split(' (')[0]} (продовження)"
+                quotes.append(f"<blockquote expandable><b>{esc(title)}</b>\n" + "\n".join(part) + "</blockquote>")
+                part, n = [], n + 1
+                if ln is None:
+                    break
+            part.append(ln)
+    msgs, cur = [], head
+    for q in quotes:
+        if len(cur) + len(q) + 2 > 3900:
+            msgs.append(cur)
+            cur = ""
+        cur = (cur + "\n\n" + q) if cur else q
+    msgs.append(cur)
+    return msgs
 
 
 def build_races_month(events, today, tr, H=False):
@@ -1010,11 +1059,16 @@ def main():
     tr = translate([e.title for e in today_ev + long_ev + races + new_races + announces + month_races + future])
 
     digest_p = build_digest(events, target, tr, False, new_races, announces)
+    folded = build_folded(events, target, tr)
     races_p = build_races_month(events, today, tr, False)
-    print("\n" + "=" * 60 + "\n" + "\n".join(digest_p) + "\n" + "=" * 60 + "\n" + "\n".join(races_p))
+    print("\n" + "=" * 60 + "\n" + "\n".join(digest_p) + "\n" + "=" * 60 + "\n"
+          + "\n\n".join(folded) + "\n" + "=" * 60 + "\n" + "\n".join(races_p))
 
     if mode == "daily":
         send_lines(build_digest(events, target, tr, True, new_races, announces), digest_p)
+        for m in folded:          # второй пост: театр и выставки свёрнуто
+            time.sleep(1.5)
+            tg_send(m, re.sub(r"<[^>]+>", "", m)[:4096])
         st["last_daily"] = target.isoformat()
     if weekly and mode != "dry-run":
         send_lines(build_races_month(events, today, tr, True), races_p)
