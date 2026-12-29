@@ -417,7 +417,8 @@ def src_lasf(today):
     out, seen = [], set()
     pages = ["/lt", "/sportas/ralis", "/sportas/driftas", "/sportas/ziedas", "/sportas/krosas",
              "/sportas/dragas", "/sportas/slalomas", "/sportas/pravazumas"]
-    pat = re.compile(r'\\"title\\":\\"(.*?)\\",\\"date\\":\{\\"year\\":\\"(\d{4})\\",'
+    # название не должно перескакивать в соседнюю запись (там «\",\"» — граница полей)
+    pat = re.compile(r'\\"title\\":\\"((?:(?!\\",\\").){1,300}?)\\",\\"date\\":\{\\"year\\":\\"(\d{4})\\",'
                      r'\\"month\\":\\"([^"\\]+)\\",\\"day\\":\\"(\d{1,2})\\"\},\\"slug\\":\\"([^"\\]*)\\"')
     for p in pages:
         try:
@@ -430,7 +431,7 @@ def src_lasf(today):
                 continue
             seen.add(slug)
             title = clean(title.replace('\\\\"', '"'))
-            if NOT_RACE_RE.search(title):
+            if NOT_RACE_RE.search(title) or '":"' in title or '\\"' in title.replace('\\\\"', ''):
                 continue
             out.append(Event(title=title, day=date(int(y), mo, int(d)), url="https://www.lasf.lt/lt",
                              source="lasf.lt", race=True))
