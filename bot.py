@@ -492,6 +492,96 @@ def merge(events):
     return result
 
 
+# ================================================================ программы праздников
+# Строка вроде «KLAIPĖDOS KALĖDINIŲ-NAUJAMETINIŲ RENGINIŲ PROGRAMA» — не событие, а страница
+# со списком мероприятий по дням. Бот открывает такую страницу, берёт мероприятия на нужный день
+# и показывает их отдельными строками; саму «программу» из сводки убирает.
+PROGRAM_RE = re.compile(r"\bprogram", re.IGNORECASE)
+TIME_LINE_RE = re.compile(r"^(\d{1,2})[.:](\d{2})(?:\s*[–—-]\s*\d{1,2}[.:]\d{2})?\s*[–—-]?\s*(.+)$")
+DAY_HEAD_RE = re.compile(r"^(%s)\s+(\d{1,2})\s*d\b" % "|".join(MONTHS_GEN), re.IGNORECASE)
+
+
+def page_lines(h):
+    """HTML → строки текста (каждый абзац/перенос — отдельная строка)."""
+    h = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", h, flags=re.S | re.I)
+    m = re.search(r"<(article|main)[^>]*>(.*)</\1>", h, re.S | re.I)
+    if m:
+        h = m.group(2)
+    h = re.sub(r"<br\s*/?>|</(p|div|li|h\d|tr|strong|b)>", "\n", h, flags=re.I)
+    out = []
+    for ln in h.split("\n"):
+        ln = clean(ln)
+        if ln:
+            out.append(ln)
+    return out
+
+
+def parse_program(h, target, today):
+    """Мероприятия программы на дату target. None — если на странице нет заголовков дней."""
+    lines = page_lines(h)
+    found_heads = False
+    cur = None
+    items = []
+    for ln in lines:
+        low = ln.lower()
+        dm = DAY_HEAD_RE.match(low)
+        if dm:
+            found_heads = True
+            mon = MONTHS_GEN[dm.group(1)]
+            try:
+                cur = date(guess_year(mon, today), mon, int(dm.group(2)))
+            except ValueError:
+                cur = None
+            continue
+        letters = re.sub(r"[^A-Za-zĄČĘĖĮŠŲŪŽąčęėįšųūž]", "", ln)
+        if letters and letters.isupper() and len(letters) > 3 and not TIME_LINE_RE.match(ln):
+            cur = None                       # другой раздел (например, «ŠVENTINĖ MUGĖ»)
+            continue
+        if cur != target:
+            continue
+        tm = TIME_LINE_RE.match(ln)
+        if tm:
+            text = tm.group(3).strip(" –—-")
+            venue = ""
+            vm = re.search(r"\(([^()]{2,80})\)\s*\.?$", text)
+            if vm:
+                venue = vm.group(1).strip()
+                text = text[:vm.start()].strip(" ,–—-")
+            items.append({"time": f"{int(tm.group(1)):02d}:{tm.group(2)}", "title": text, "venue": venue})
+        elif items and len(ln) < 300 and len(items[-1].get("desc", "")) < 1:
+            items[-1]["desc"] = ln                   # короткое описание под строкой мероприятия
+    return items if found_heads else None
+
+
+def expand_programs(events, target, today):
+    """Заменить «программы» на их мероприятия на завтра."""
+    progs = {}
+    for e in events:
+        if (e.town and e.url and PROGRAM_RE.search(e.title)
+                and (e.day == target or (e.end_day and e.day <= target <= e.end_day))):
+            progs.setdefault(e.url, e)
+    if not progs:
+        return events
+    drop, added = set(), []
+    for url, pe in progs.items():
+        try:
+            items = parse_program(get(url).text, target, today)
+        except Exception as ex:  # noqa: BLE001
+            print(f"   [программа] {pe.title[:50]}: не открылась ({ex})")
+            continue
+        if items is None:
+            print(f"   [программа] {pe.title[:50]}: не похоже на программу по дням — оставляю как есть")
+            continue
+        drop.add(url)
+        for it in items:
+            title = it["title"] + (f". {it['desc']}" if it.get("desc") and len(it["desc"]) < 160 else "")
+            added.append(Event(title=clean(title), day=target, time=it["time"], venue=it["venue"],
+                               town=town_of(it["venue"]) or pe.town or "Klaipėda", url=url,
+                               source=pe.source, race=is_race(title)))
+        print(f"   [программа] {pe.title[:50]}: на {target} мероприятий {len(items)}")
+    return [e for e in events if e.url not in drop] + added
+
+
 # ================================================================ уточнение времени
 def enrich_times(events, target):
     """У klaipedosrajonas.lt время есть только на странице события — заходим на страницы завтрашних."""
@@ -733,6 +823,13 @@ def pick(events, target):
     return today_ev, long_ev, races
 
 
+def night_key(t):
+    """Порядок по времени; ночные 00:00–04:59 — в конце дня (это ночь после праздника)."""
+    if not t:
+        return "99"
+    return ("24" + t) if t < "05:00" else t
+
+
 def hdr(text, H):
     return f"<b>{esc(text)}</b>" if H else text
 
@@ -743,7 +840,7 @@ def build_digest(events, target, tr, H=False, new_races=(), announces=()):
     if not today_ev:
         lines += ["Подій у районі не знайдено.", ""]
     for town in TOWN_ORDER + sorted({e.town for e in today_ev} - set(TOWN_ORDER)):
-        evs = sorted([e for e in today_ev if e.town == town], key=lambda e: (e.time or "99"))
+        evs = sorted([e for e in today_ev if e.town == town], key=lambda e: night_key(e.time))
         if evs:
             lines.append(hdr(f"📍 {TOWN_UA.get(town, town)} ({len(evs)})", H))
             lines += [line(e, tr, H) for e in evs]
@@ -872,6 +969,7 @@ def main():
             stats[src_name] = (0, 0, 0, 0, str(ex)[:120])
             print(f"🔴 {src_name}: ошибка {ex}")
 
+    all_events = expand_programs(all_events, target, today)
     events = merge([e for e in all_events if e.town or e.race])
 
     # Новые гонки: сравниваем с памятью (при самом первом запуске просто запоминаем всё)
