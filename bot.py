@@ -771,6 +771,51 @@ def classify_announcements(cands):
     return good, checked
 
 
+# ================================================================ платные литовские — не нужны
+# Решение пользователя 30.12.2026: платные события с сайтов билетов, где всё на литовском
+# (литовские артисты, спектакли, новогодние вечера в отелях/ресторанах), в сводку не берём.
+# Платные с англоязычными и русско-/украиноязычными артистами остаются. Бесплатные городские — все.
+TICKET_SOURCES = {"kakava.lt", "bilietai.lt", "tiketa.lt"}
+
+
+def is_paid(e):
+    return any(s in TICKET_SOURCES for s in (e.sources or [e.source]))
+
+
+def drop_paid_lithuanian(events, target):
+    """Убрать завтрашние платные литовские выступления/вечера. Gemini не ответил — ничего не убираем."""
+    cands = [e for e in events if e.town and not e.race and e.day == target and not is_long(e) and is_paid(e)]
+    if not cands:
+        return events
+    drop = set()
+    for i0 in range(0, len(cands), 120):
+        part = cands[i0:i0 + 120]
+        items = {str(i): f"{e.title} | {e.venue}".strip(" |") for i, e in enumerate(part)}
+        prompt = (
+            "Ти — помічник афіші міста Клайпеда (Литва). Це платні події (квитки). Для кожної визнач:\n"
+            "kind: perf — виступ або вечір: концерт, вистава, опера, балет, мюзикл, стендап, шоу, "
+            "вечірка, новорічний вечір/зустріч Нового року в готелі чи ресторані, вечеря з програмою; "
+            "other — усе інше: атракціони, резиденція Діда Мороза, екскурсії, музеї, виставки, "
+            "майстер-класи, спорт, кіно, ярмарки;\n"
+            "lang: en — іноземний англомовний артист/колектив або виступ англійською; "
+            "ru_ua — російсько- чи українськомовний артист/театр або виступ російською/українською; "
+            "lt — литовський артист/колектив/театр, литовська програма вечора (навіть якщо назва англійською); "
+            "other — артисти інших країн або неможливо визначити.\n"
+            "Відповідай ТІЛЬКИ JSON: {\"номер\": {\"kind\": \"...\", \"lang\": \"...\"}}.\n\n"
+            + json.dumps(items, ensure_ascii=False))
+        data = gemini_json(prompt, "Платные")
+        if not isinstance(data, dict):
+            print("   [платные] Gemini не ответил — эту часть оставляю без отбора")
+            continue
+        for k, e in zip(items, part):
+            v = data.get(k)
+            if isinstance(v, dict) and v.get("kind") == "perf" and v.get("lang") not in ("en", "ru_ua"):
+                drop.add(id(e))
+                print(f"   [платные] убрано: {e.title[:70]}")
+    print(f"Платные: проверено {len(cands)}, убрано литовских {len(drop)}")
+    return [e for e in events if id(e) not in drop]
+
+
 # ================================================================ сводка
 WD = ["понеділок", "вівторок", "середа", "четвер", "пʼятниця", "субота", "неділя"]
 WD_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
@@ -1053,6 +1098,7 @@ def main():
     tr = {}
     if mode in ("daily", "dry-run"):
         enrich_times(events, target)
+        events = drop_paid_lithuanian(events, target)
     today_ev, long_ev, races = pick(events, target)
     until = today + timedelta(days=31)
     month_races = [e for e in events if e.race and today < e.day <= until]
