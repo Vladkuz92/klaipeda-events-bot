@@ -563,6 +563,9 @@ def parse_program(h, target, today):
     return items if found_heads else None
 
 
+PROGRAM_URLS = set()     # мероприятия из программ праздников — городские, их не отсеиваем
+
+
 def expand_programs(events, target, today):
     """Заменить «программы» на их мероприятия на завтра."""
     progs = {}
@@ -583,6 +586,7 @@ def expand_programs(events, target, today):
             print(f"   [программа] {pe.title[:50]}: не похоже на программу по дням — оставляю как есть")
             continue
         drop.add(url)
+        PROGRAM_URLS.add(url)
         for it in items:
             title = it["title"] + (f". {it['desc']}" if it.get("desc", "").strip() and len(it["desc"]) < 160 else "")
             added.append(Event(title=clean(title), day=target, time=it["time"], venue=it["venue"],
@@ -783,8 +787,10 @@ def is_paid(e):
 
 
 def drop_paid_lithuanian(events, target):
-    """Убрать завтрашние платные литовские выступления/вечера. Gemini не ответил — ничего не убираем."""
-    cands = [e for e in events if e.town and not e.race and e.day == target and not is_long(e) and is_paid(e)]
+    """Убрать завтрашние литовские выступления/вечера (с любого сайта, с 30.12).
+    Городские праздники и мероприятия программ праздников не трогаем. Gemini не ответил — ничего не убираем."""
+    cands = [e for e in events if e.town and not e.race and e.day == target and not is_long(e)
+             and e.url not in PROGRAM_URLS]
     if not cands:
         return events
     drop = set()
@@ -792,8 +798,9 @@ def drop_paid_lithuanian(events, target):
         part = cands[i0:i0 + 120]
         items = {str(i): f"{e.title} | {e.venue}".strip(" |") for i, e in enumerate(part)}
         prompt = (
-            "Ти — помічник афіші міста Клайпеда (Литва). Це платні події (квитки). Для кожної визнач:\n"
-            "kind: perf — виступ або вечір: концерт, вистава, опера, балет, мюзикл, стендап, шоу, "
+            "Ти — помічник афіші міста Клайпеда (Литва). Для кожної події визнач:\n"
+            "kind: public — безкоштовне міське свято для всіх: зустріч Нового року на площі/у місті, "
+            "феєрверк, концерт просто неба від міста, ярмарок, ялинка; perf — виступ або вечір: концерт, вистава, опера, балет, мюзикл, стендап, шоу, "
             "вечірка, новорічний вечір/зустріч Нового року в готелі чи ресторані, вечеря з програмою; "
             "other — усе інше: атракціони, резиденція Діда Мороза, екскурсії, музеї, виставки, "
             "майстер-класи, спорт, кіно, ярмарки;\n"
@@ -812,7 +819,7 @@ def drop_paid_lithuanian(events, target):
             if isinstance(v, dict) and v.get("kind") == "perf" and v.get("lang") not in ("en", "ru_ua"):
                 drop.add(id(e))
                 print(f"   [платные] убрано: {e.title[:70]}")
-    print(f"Платные: проверено {len(cands)}, убрано литовских {len(drop)}")
+    print(f"Литовские выступления: проверено {len(cands)}, убрано {len(drop)}")
     return [e for e in events if id(e) not in drop]
 
 
